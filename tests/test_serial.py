@@ -84,18 +84,28 @@ class TestDeviceSerialDebug:
 class FakeMirobot:
     """Just enough of WlkataMirobot for the protocol layer to talk to."""
 
-    def __init__(self, become_idle_after=2):
-        self.status = types.SimpleNamespace(state="Run")
+    def __init__(self, become_idle_after=2, states=None):
+        """Report ``Run`` until ``become_idle_after`` polls, then ``Idle``.
+
+        Pass ``states`` instead to script the sequence exactly; the last entry
+        is repeated once the list runs out.
+        """
         self.polls = 0
         self._become_idle_after = become_idle_after
+        self._states = states
+        self.status = types.SimpleNamespace(state=states[0] if states else "Run")
 
     def get_status(self, disable_debug=False):
-        self.polls += 1
-        if (
-            self._become_idle_after is not None
-            and self.polls >= self._become_idle_after
+        state = None
+        if self._states is not None:
+            state = self._states[min(self.polls, len(self._states) - 1)]
+        elif self._become_idle_after is not None and (
+            self.polls + 1 >= self._become_idle_after
         ):
-            self.status = types.SimpleNamespace(state="Idle")
+            state = "Idle"
+        self.polls += 1
+        if state is not None:
+            self.status = types.SimpleNamespace(state=state)
 
 
 class TestProtocolConstruction:
@@ -181,6 +191,32 @@ class TestWaiting:
         mirobot = FakeMirobot(become_idle_after=None)
         link = self._link(mirobot)
         assert link.wait_until_idle(refresh_rate=0.01, timeout=0.1) is False
+
+    def test_wait_until_idle_does_not_return_before_the_arm_starts(self):
+        # The controller stays Idle for a moment after a command arrives. Up to
+        # 0.1.14 that made this return immediately, so home() came back while
+        # the arm was still homing and joint reads were stale.
+        mirobot = FakeMirobot(states=["Idle", "Idle", "Run", "Run", "Idle"])
+        link = self._link(mirobot)
+        assert link.wait_until_idle(refresh_rate=0, start_timeout=5) is True
+        assert mirobot.polls >= 5, (
+            f"returned after only {mirobot.polls} polls; it did not wait for "
+            "the arm to start moving"
+        )
+
+    def test_wait_until_idle_gives_up_on_a_no_op_command(self):
+        # A command that moves nothing never leaves Idle; the start phase has
+        # to expire rather than hang.
+        mirobot = FakeMirobot(states=["Idle"])
+        link = self._link(mirobot)
+        assert link.wait_until_idle(refresh_rate=0, start_timeout=0.05) is True
+
+    def test_wait_until_idle_bails_out_on_an_alarm(self):
+        # Alarm latches until the arm is homed or unlocked, so waiting for Idle
+        # would block forever.
+        mirobot = FakeMirobot(states=["Alarm"])
+        link = self._link(mirobot)
+        assert link.wait_until_idle(refresh_rate=0, start_timeout=0.05) is False
 
 
 class TestCache:

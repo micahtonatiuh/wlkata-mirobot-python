@@ -50,6 +50,10 @@ DEFAULT_STOPBITS = 1
 DEFAULT_TIMEOUT = 0.2
 #: Strings that identify a Mirobot in the banner it prints after a reset.
 MIROBOT_BANNER_MARKERS = ("WLKATA", "Qinnew")
+#: How long :meth:`WlkataMirobotSerial.wait_until_idle` waits for the controller
+#: to leave ``Idle`` before deciding the command moved nothing. See that method
+#: for why waiting for ``Idle`` alone is not enough.
+MOTION_START_TIMEOUT = 0.5
 
 
 class DeviceSerial:
@@ -498,10 +502,32 @@ class WlkataMirobotSerial:
             if matches_eol_strings(eols, msg):
                 return output
 
+    def _state(self) -> Optional[str]:
+        """Refresh the arm's status and return the controller's state string."""
+        self.mirobot.get_status(disable_debug=True)
+        status = self.mirobot.status
+        return None if status is None else status.state
+
     def wait_until_idle(
-        self, refresh_rate: float = 0.1, timeout: Optional[float] = None
+        self,
+        refresh_rate: float = 0.1,
+        timeout: Optional[float] = None,
+        start_timeout: Optional[float] = None,
     ) -> bool:
-        """Block until the controller reports the ``Idle`` state.
+        """Block until the arm has actually finished moving.
+
+        This runs in two phases. The controller does not switch out of ``Idle``
+        the instant a command reaches it, so a status query issued immediately
+        after a move still answers ``Idle``. Waiting only for ``Idle`` therefore
+        returns before the arm has so much as twitched, and the caller reads a
+        stale position -- up to 0.1.14 that is exactly what happened, which made
+        ``home()`` return mid-homing and a joint read back its old angle.
+
+        Phase one waits (briefly) for the controller to *leave* ``Idle``, which
+        is the acknowledgement that it picked the command up. Phase two waits
+        for it to come back. A command that moves nothing never leaves ``Idle``,
+        so phase one simply expires after ``start_timeout`` and costs that much
+        time; that is the price of not returning early on the ones that do move.
 
         Parameters
         ----------
@@ -510,24 +536,51 @@ class WlkataMirobotSerial:
         timeout:
             Give up after this many seconds. ``None`` (the default) waits
             forever, which is the historical behaviour.
+        start_timeout:
+            How long to wait for the arm to start moving before assuming the
+            command was a no-op. Defaults to :data:`MOTION_START_TIMEOUT`.
 
         Returns
         -------
         bool
-            ``True`` if the arm reached ``Idle``, ``False`` if ``timeout``
-            elapsed first.
+            ``True`` if the arm reached ``Idle``, ``False`` if it gave up --
+            either because ``timeout`` elapsed or because the controller went
+            into ``Alarm``, which no amount of waiting will clear.
         """
+        if start_timeout is None:
+            start_timeout = MOTION_START_TIMEOUT
         t_start = time.monotonic()
-        self.mirobot.get_status(disable_debug=True)
-        while self.mirobot.status is None or self.mirobot.status.state != "Idle":
+
+        # Phase one: wait for the controller to acknowledge the command by
+        # leaving Idle.
+        while (time.monotonic() - t_start) < start_timeout:
+            state = self._state()
+            if state is not None and state != "Idle":
+                break
+            time.sleep(refresh_rate)
+
+        # Phase two: wait for the motion to finish.
+        while True:
+            state = self._state()
+            if state == "Idle":
+                return True
+            if state == "Alarm":
+                # The controller latches this until it is homed or unlocked;
+                # waiting for Idle here would block forever.
+                self.logger.error(
+                    MirobotAlarm(
+                        "Arm is in the Alarm state. Home it, or call "
+                        "unlock_all_axis(), before commanding further motion."
+                    )
+                )
+                return False
             if timeout is not None and (time.monotonic() - t_start) >= timeout:
                 self.logger.warning(
-                    f"Arm did not reach the Idle state within {timeout}s"
+                    f"Arm did not reach the Idle state within {timeout}s "
+                    f"(last state: {state})"
                 )
                 return False
             time.sleep(refresh_rate)
-            self.mirobot.get_status(disable_debug=True)
-        return True
 
     def empty_cache(self) -> str:
         """Drain and return everything sitting in the receive buffer.

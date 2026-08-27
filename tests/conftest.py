@@ -143,6 +143,10 @@ def fast_sleep(monkeypatch):
 
     monkeypatch.setattr(wms.time, "sleep", quick)
     monkeypatch.setattr(wm.time, "sleep", quick)
+    # The simulated controller never leaves Idle, so wait_until_idle would burn
+    # its full start_timeout after every command. Tests that care about that
+    # phase pass an explicit start_timeout.
+    monkeypatch.setattr(wms, "MOTION_START_TIMEOUT", 0.0)
 
 
 @pytest.fixture(autouse=True)
