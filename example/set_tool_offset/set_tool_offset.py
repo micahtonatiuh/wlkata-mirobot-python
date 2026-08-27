@@ -1,32 +1,30 @@
-'''
-手动设置工具坐标系的偏移量, 适用于自制末端的情况。
-注: 如果是标准的末端工具，建议使用API `set_tool_type`。
-'''
-import time
-from wlkata_mirobot import WlkataMirobot, WlkataMirobotTool
+"""Set the tool frame offset by hand, for a custom end effector.
 
-print("实例化Mirobot机械臂实例")
+For one of the standard tools prefer set_tool_type(), which applies the
+manufacturer's offsets for you. Use this when you built your own.
+"""
+
+from wlkata_mirobot import WlkataMirobot
+
+print("Connecting to the Mirobot")
 arm = WlkataMirobot()
 
-# 机械臂Home 多轴并行
-print("机械臂Homing开始")
+print("Homing started")
 arm.home()
-print("机械臂Homing结束")
+print("Homing finished")
 
-# 注: 默认工具为无
-# 状态更新与查询
-print("更新机械臂状态")
+# No tool is configured by default.
 arm.get_status()
-print(f"机械臂工具位姿: {arm.cartesian}")
+print(f"Tool pose: {arm.cartesian}")
 
-# 偏移量定义，单位mm
+# Offsets from the wrist flange to the tool centre point, in mm.
 offset_x = 0
 offset_y = 0
 offset_z = -20.0
-print(f'手动设置工具坐标系的偏移量 ({offset_x}, {offset_y}, {offset_z}) ')
+print(f"Setting the tool frame offset to ({offset_x}, {offset_y}, {offset_z})")
 arm.set_tool_offset(offset_x, offset_y, offset_z)
 
-# 状态更新与查询
-print("更新机械臂状态")
 arm.get_status()
-print(f"机械臂工具位姿(气泵): {arm.cartesian}")
+# The same physical position now reports different coordinates, because they
+# are measured to the tool tip rather than to the flange.
+print(f"Tool pose after the offset: {arm.cartesian}")

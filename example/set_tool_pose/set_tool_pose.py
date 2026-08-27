@@ -1,28 +1,30 @@
-'''
-机械臂工具位姿控制, 点控 point to point
-'''
-from wlkata_mirobot import WlkataMirobot
+"""Tool pose control, point-to-point.
+
+set_tool_pose() takes a Cartesian target: position in mm, orientation in
+degrees. Axes left out keep their current value.
+"""
+
 import time
-# 创建机械臂
+
+from wlkata_mirobot import WlkataMirobot
+
 arm = WlkataMirobot()
-# Homing
 arm.home()
 
-print("运动到目标点 A")
-arm.set_tool_pose(200,  20, 230)
-print(f"当前末端在机械臂坐标系下的位姿 {arm.pose}")
+print("Moving to point A")
+arm.set_tool_pose(200, 20, 230)
+print(f"Current tool pose in the arm's frame: {arm.pose}")
 time.sleep(2)
 
-
-print("运动到目标点 B")
-arm.set_tool_pose(200,  20, 150)
-print(f"当前末端在机械臂坐标系下的位姿 {arm.pose}")
+print("Moving to point B")
+arm.set_tool_pose(200, 20, 150)
+print(f"Current tool pose in the arm's frame: {arm.pose}")
 time.sleep(2)
 
-print("运动到目标点 C, 指定末端的姿态角")
-arm.set_tool_pose(150,  -20,  230, roll=30.0, pitch=0, yaw=45.0)
-print(f"当前末端在机械臂坐标系下的位姿 {arm.pose}")
+print("Moving to point C, with an explicit tool orientation")
+arm.set_tool_pose(150, -20, 230, roll=30.0, pitch=0, yaw=45.0)
+print(f"Current tool pose in the arm's frame: {arm.pose}")
 time.sleep(2)
 
-print("机械臂回零")
+print("Returning to the zero position")
 arm.go_to_zero()

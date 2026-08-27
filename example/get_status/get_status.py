@@ -1,11 +1,14 @@
-'''
-获取机械臂的状态
-'''
+"""Read the arm's status.
+
+get_status() queries the controller and refreshes arm.status. Every cached
+property (arm.pose, arm.angle, arm.state, ...) reads from that snapshot, so
+call it whenever you need fresh values.
+"""
+
 from wlkata_mirobot import WlkataMirobot
-# 创建机械臂对象
+
 arm = WlkataMirobot()
-# 机械臂回归零点
 arm.home()
-# 打印机械臂当前的状态
-print("获取机械臂的状态 ?")
+
+print("Querying the arm's status")
 print(arm.get_status())

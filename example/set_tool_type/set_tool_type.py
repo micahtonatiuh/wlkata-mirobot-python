@@ -1,27 +1,26 @@
-'''
-设置末端工具类型
-'''
-import time
+"""Select the end effector.
+
+Telling the controller which tool is fitted makes it apply that tool's offsets,
+so Cartesian coordinates are measured to the tool tip instead of to the wrist
+flange.
+"""
+
 from wlkata_mirobot import WlkataMirobot, WlkataMirobotTool
 
-print("实例化Mirobot机械臂实例")
+print("Connecting to the Mirobot")
 arm = WlkataMirobot()
 
-# 机械臂Home 多轴并行
-print("机械臂Homing开始")
+print("Homing started")
 arm.home()
-print("机械臂Homing结束")
+print("Homing finished")
 
-# 注: 默认工具为无
-# 状态更新与查询
-print("更新机械臂状态")
+# No tool is configured by default.
 arm.get_status()
-print(f"机械臂工具位姿: {arm.cartesian}")
+print(f"Tool pose with no tool: {arm.cartesian}")
 
-# 更换工具-选择为吸头
+# Available tools: NO_TOOL, SUCTION_CUP, GRIPPER, FLEXIBLE_CLAW
 arm.set_tool_type(WlkataMirobotTool.SUCTION_CUP)
 
-# 状态更新与查询
-print("更新机械臂状态")
 arm.get_status()
-print(f"机械臂工具位姿(气泵): {arm.cartesian}")
+# Same physical position, different numbers: they now reach to the suction cup.
+print(f"Tool pose with the suction cup: {arm.cartesian}")

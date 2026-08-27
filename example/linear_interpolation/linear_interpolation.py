@@ -1,20 +1,22 @@
-'''
-机械臂工具位姿控制
-插补算法: 直线插补(linear_interpolation.)
-'''
-from wlkata_mirobot import WlkataMirobot
+"""Tool pose control using linear interpolation.
+
+A linear move keeps the tool on a straight line between the two points. Use it
+whenever the path matters -- p2p is faster but takes an unpredictable route.
+"""
+
 import time
-# 创建机械臂
+
+from wlkata_mirobot import WlkataMirobot
+
 arm = WlkataMirobot()
-# Homing
 arm.home()
 
-print("运动到目标点 A")
-arm.linear_interpolation(200,  50, 150)
-print(f"当前末端在机械臂坐标系下的位姿 {arm.pose}")
+print("Moving to point A")
+arm.linear_interpolation(200, 50, 150)
+print(f"Current tool pose in the arm's frame: {arm.pose}")
 time.sleep(2)
 
-print("运动到目标点 B")
-arm.linear_interpolation(200,  -50, 150)
-print(f"当前末端在机械臂坐标系下的位姿 {arm.pose}")
+print("Moving to point B")
+arm.linear_interpolation(200, -50, 150)
+print(f"Current tool pose in the arm's frame: {arm.pose}")
 time.sleep(2)

@@ -1,19 +1,22 @@
-'''
-设置机械臂末端的移动速度
-'''
-from wlkata_mirobot import WlkataMirobot
+"""Set the tool's travel speed.
+
+The feed rate applies to every motion command that is not given its own speed.
+Valid values run from 1 to 3000 mm/min.
+"""
+
 import time
-# 创建机械臂
+
+from wlkata_mirobot import WlkataMirobot
+
 arm = WlkataMirobot()
-# Homing
 arm.home()
 
-print("设置速度为 2000 mm/min, 移动到A点")
+print("Speed 2000 mm/min, moving to point A")
 arm.set_speed(2000)
-arm.set_tool_pose(100,  100, 230)
+arm.set_tool_pose(100, 100, 230)
 time.sleep(1)
 
-print("设置速度为 3000 mm/min, 移动到B点")
+print("Speed 3000 mm/min, moving to point B")
 arm.set_speed(3000)
-arm.set_tool_pose(100,  -100, 230)
+arm.set_tool_pose(100, -100, 230)
 time.sleep(1)

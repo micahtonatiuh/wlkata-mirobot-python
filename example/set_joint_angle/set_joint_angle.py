@@ -1,31 +1,31 @@
-'''
-设置机械臂关节的角度, 单位°
-'''
-from wlkata_mirobot import WlkataMirobot
+"""Set joint angles, in degrees.
+
+Joints are numbered 1 to 6 (plus 7 for the optional rail). Any joint left out
+of the mapping keeps its current position.
+"""
+
 import time
+
+from wlkata_mirobot import WlkataMirobot
+
 arm = WlkataMirobot()
 print("Homing")
 arm.home()
 
-# 设置单个关节的角度
-print("测试设置单个关节的角度")
-arm.set_joint_angle({1:100.0})
-print("动作执行完毕")
-# 状态查询
-print(f"状态查询: {arm.get_status()}")
-# 打印关节1的角度
-print(f"关节1的角度: {arm.status.angle.a}")
-# 停顿2s
+print("Moving a single joint")
+arm.set_joint_angle({1: 100.0})
+print("Move finished")
+print(f"Status: {arm.get_status()}")
+# Read a joint by its number. The dataclass fields are named after G-code axis
+# letters, which do not line up with the joint numbers, so joint1 is clearer
+# than the equivalent .a
+print(f"Angle of joint 1: {arm.status.angle.joint1}")
 time.sleep(2)
 
-# 设置多个关节的角度
-print("设置多个关节的角度")
-target_angles = {1:90.0, 2:30.0, 3:-20.0, 4:10.0, 5:0.0, 6:90.0}
+print("Moving several joints at once")
+target_angles = {1: 90.0, 2: 30.0, 3: -20.0, 4: 10.0, 5: 0.0, 6: 90.0}
 arm.set_joint_angle(target_angles)
-print("动作执行完毕")
-# 状态查询
-print(f"状态查询: {arm.get_status()}")
-# 打印关节1的角度
-print(f"关节1的角度: {arm.status.angle.a}")
-# 停顿2s
+print("Move finished")
+print(f"Status: {arm.get_status()}")
+print(f"Angle of joint 1: {arm.status.angle.joint1}")
 time.sleep(2)

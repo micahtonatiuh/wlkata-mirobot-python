@@ -1,39 +1,34 @@
-'''
-机械臂传送带示例
-'''
+"""Conveyor belt example.
+
+The conveyor is driven as the seventh axis, the same one the linear rail
+uses, so only one of the two can be fitted at a time.
+"""
+
 import time
+
 from wlkata_mirobot import WlkataMirobot
 
-print("实例化Mirobot机械臂实例")
+print("Connecting to the Mirobot")
 arm = WlkataMirobot()
 
-# 机械臂本体与滑台是否同时Homing
-is_home_simultaneously = True
-
-# 注: 机械臂不需要Homing
-print("机械臂本体Homing")
+# The conveyor itself does not need homing; the arm does.
+print("Homing the arm")
 arm.home()
 
-# 设置传动带的运动范围
+# Travel limits, in mm. Both bounds are clamped to +/-30000.
 arm.set_conveyor_range(-30000, 30000)
-print("延时2s")
 time.sleep(2)
 
-print('设置传送带的位置 1000mm')
+print("Moving the conveyor to 1000mm")
 arm.set_conveyor_posi(1000)
-
-print("延时2s")
 time.sleep(2)
 
-print('设置传送带的位置 -3000mm')
+print("Moving the conveyor to -3000mm")
 arm.set_conveyor_posi(-3000)
-
-print("延时2s")
 time.sleep(2)
 
-print('设置传送带的位置 相对移动 -1000mm')
+print("Moving the conveyor by -1000mm, relative to where it is now")
 arm.set_conveyor_posi(-1000, is_relative=True)
 
-# 更新机械臂的状态
 arm.get_status()
-print(f"当前的传送带的的位置 :{arm.conveyor} mm")
+print(f"Conveyor position: {arm.conveyor} mm")

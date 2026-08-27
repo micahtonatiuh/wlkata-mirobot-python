@@ -1,82 +1,137 @@
 wlkata-mirobot-python
 =====================
 
-勤牛智能 Mirobot六自由度机械臂 Python SDK
+Python SDK for the WLKATA Mirobot, a six-axis desktop robotic arm.
 
-安装包
-------
+Supports Python 3.9 through 3.14 on Windows, Linux and macOS.
 
-Windows
-~~~~~~~
+Installation
+------------
 
-通过pip安装
+From PyPI:
 
 .. code:: bash
 
    pip install wlkata-mirobot-python
 
-从源码编译安装
-
-::
-
-   python -m pip install .
-
-Ubuntu
-~~~~~~
-
-通过pip安装
+From source:
 
 .. code:: bash
 
-   sudo pip3 install wlkata-mirobot-python
+   python -m pip install .
 
-从源码编译安装
+On Linux you may need ``sudo``, or membership of the ``dialout`` group so your
+user can open the serial port:
 
-::
+.. code:: bash
 
-   sudo python3 -m pip install .
+   sudo usermod -a -G dialout $USER   # log out and back in afterwards
 
-准备工作
---------
+Before you start
+----------------
 
--  将机械臂上电并连接到电脑的USB端口处
+-  Power the arm on and connect it to a USB port.
+-  Install the CH340 serial driver.
+-  Install this SDK.
 
--  电脑安装好了CH340的驱动
-
--  安装好了Mirobot的Python SDK
-
-快速入手
---------
+Quick start
+-----------
 
 .. code:: python
 
-   '''
-   机械臂腕关节的位置控制, 点控P2P(point to point)模式
-   '''
+   """Cartesian tool control in point-to-point (P2P) mode."""
+
    import time
+
    from wlkata_mirobot import WlkataMirobot
 
-   # 创建机械臂 
+   # Connect. With no portname the SDK probes each serial port looking for the arm.
    arm = WlkataMirobot()
-   # 回归机械零点 Homing (同步模式)
+
+   # Homing establishes the arm's zero position. The controller refuses motion
+   # commands until this has been done.
    arm.home()
 
-   print("运动到目标点 A")
-   arm.set_tool_pose(200,  20, 230)
-   print(f"当前末端在机械臂坐标系下的位姿 {arm.pose}")
+   print("Moving to point A")
+   arm.set_tool_pose(200, 20, 230)
+   print(f"Current tool pose in the arm's frame: {arm.pose}")
    time.sleep(1)
 
-   print("运动到目标点 B")
-   arm.set_tool_pose(200,  20, 150)
-   print(f"当前末端在机械臂坐标系下的位姿 {arm.pose}")
+   print("Moving to point B")
+   arm.set_tool_pose(200, 20, 150)
+   print(f"Current tool pose in the arm's frame: {arm.pose}")
    time.sleep(1)
 
-   print("运动到目标点 C, 指定末端的姿态角")
-   arm.set_tool_pose(150,  -20,  230, roll=30.0, pitch=0, yaw=45.0)
-   print(f"当前末端在机械臂坐标系下的位姿 {arm.pose}")
+   print("Moving to point C, with an explicit tool orientation")
+   arm.set_tool_pose(150, -20, 230, roll=30.0, pitch=0, yaw=45.0)
+   print(f"Current tool pose in the arm's frame: {arm.pose}")
 
-使用手册
+Naming the port explicitly instead of probing for it:
+
+.. code:: python
+
+   arm = WlkataMirobot(portname="COM3")          # Windows
+   arm = WlkataMirobot(portname="/dev/ttyUSB0")  # Linux
+
+Using the arm as a context manager releases the serial port on the way out,
+even if something raises:
+
+.. code:: python
+
+   with WlkataMirobot() as arm:
+       arm.home()
+       arm.set_joint_angle({1: 90.0, 2: 30.0})
+
+Conventions
+-----------
+
+-  Joint angles are in degrees, joints numbered 1-6, plus joint 7 for the
+   optional linear rail or conveyor (in millimetres).
+-  Cartesian poses are ``(x, y, z)`` in millimetres and
+   ``(roll, pitch, yaw)`` in degrees.
+-  ``arm.status`` is a cached snapshot. Call ``arm.get_status()`` to refresh
+   it before reading ``arm.pose``, ``arm.angle`` or ``arm.state``.
+-  Read joint angles by number -- ``arm.angle.joint1`` -- rather than through
+   the ``a``/``b``/``c``/``x``/``y``/``z`` fields, which are named after G-code
+   axis letters and do not line up with the joint numbers.
+
+Examples
 --------
 
-详细的API说明与示例代码， 请参阅
-``doc/WLKATA MIROBOT Python SDK使用手册/``
+Runnable scripts live in ``example/``, one directory per topic: homing, joint
+angles, tool poses, the four interpolation modes, speed, tool types and
+offsets, the air pump, the gripper, the linear rail and the conveyor.
+
+Manuals
+-------
+
+-  ``doc/python_sdk_manual/`` -- SDK guide with the full API reference and
+   worked examples (Chinese).
+-  ``doc/product_manuals/`` -- WLKATA's official hardware and G-code manuals
+   (Chinese).
+
+Changes in 0.2.0
+----------------
+
+-  **Fixed an import failure on Python 3.11 and newer.** ``MirobotStatus``
+   used mutable dataclass defaults, which those versions reject, so the
+   package could not be imported at all.
+-  Fixed the ``joint1``-``joint6`` accessors, which returned the wrong
+   joint's angle (they were off by three). ``a1``-``a6`` were always correct.
+   If your code worked around the old behaviour, remove that workaround.
+-  Fixed ``motion_mode``, which always reported ``True``.
+-  Fixed the serial read timeout, which collapsed to zero and made reads
+   busy-wait.
+-  Fixed ``set_conveyor_range``, ``set_joint_angle`` mutating its argument,
+   the ``terminator`` argument of ``send_msg`` being ignored,
+   ``reset_configuration`` never accepting file objects, and ``debug``
+   setters raising ``AttributeError``.
+-  Replaced deprecated ``importlib.resources`` and pyserial calls.
+-  Translated the code base and examples to English.
+-  Added a test suite that runs against a simulated serial port, so no
+   hardware is needed.
+
+License
+-------
+
+MIT. See ``LICENSE``.

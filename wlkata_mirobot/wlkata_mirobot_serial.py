@@ -1,444 +1,571 @@
+"""Serial transport for the WLKATA Mirobot.
+
+Two layers live here:
+
+* :class:`DeviceSerial` -- a thin wrapper around :class:`serial.Serial` that
+  adds logging, a bounded :meth:`~DeviceSerial.readline`, and error handling.
+* :class:`WlkataMirobotSerial` -- the protocol layer that
+  :class:`~wlkata_mirobot.WlkataMirobot` talks to. It knows how to auto-detect
+  a Mirobot on the machine's serial ports, how to wait for the controller's
+  ``ok`` acknowledgement, and how to block until the arm goes back to ``Idle``.
+
+Normal user code does not construct these directly -- ``WlkataMirobot()`` does
+it for you.
 """
-Mirobot串口通信协议/接口
-"""
+
+from __future__ import annotations
+
+import logging
 import os
 import time
+from typing import List, Optional
+
 import serial
-import logging
-
-# 使用pyserial的串口设备列表查看器
 import serial.tools.list_ports as lp
-# 异常
-from .wlkata_mirobot_exceptions import MirobotError, MirobotAlarm, MirobotReset, MirobotAmbiguousPort
-from .wlkata_mirobot_exceptions import ExitOnExceptionStreamHandler, SerialDeviceOpenError, SerialDeviceReadError, SerialDeviceCloseError, SerialDeviceWriteError
 
-# 当前操作系统的类型
-# posix： Linux
-# nt: Windows
-# java: Java虚拟机
-os_is_nt = os.name == 'nt'
-# Linux跟Mac都属于 posix 标准
-# posix: 类Unix 操作系统的可移植API
-os_is_posix = os.name == 'posix'
+from .wlkata_mirobot_exceptions import (
+    ExitOnExceptionStreamHandler,
+    MirobotAlarm,
+    MirobotAmbiguousPort,
+    MirobotError,
+    MirobotReset,
+    SerialDeviceCloseError,
+    SerialDeviceOpenError,
+    SerialDeviceReadError,
+    SerialDeviceWriteError,
+)
+
+__all__ = ["DeviceSerial", "WlkataMirobotSerial"]
+
+#: ``True`` on Windows (``os.name == 'nt'``).
+os_is_nt = os.name == "nt"
+#: ``True`` on Linux, macOS and other POSIX systems.
+os_is_posix = os.name == "posix"
+
+#: Baud rate the Mirobot controller uses.
+DEFAULT_BAUDRATE = 115200
+#: Number of stop bits the Mirobot controller uses.
+DEFAULT_STOPBITS = 1
+#: Read timeout, in seconds, applied to the underlying serial port.
+DEFAULT_TIMEOUT = 0.2
+#: Strings that identify a Mirobot in the banner it prints after a reset.
+MIROBOT_BANNER_MARKERS = ("WLKATA", "Qinnew")
 
 
 class DeviceSerial:
-	'''串口设备，在Serial的基础上再做一层封装'''
-	def __init__(self, portname=None, baudrate=115200, stopbits=1, timeout=0.2, exclusive=False, debug=False):
-		""" Initialization of `DeviceSerial` class
-		串口设备初始化
+    """A serial port with logging, bounded reads, and friendly error reporting."""
 
-		Parameters
-		----------
-		portname : str
-			 (Default value = `''`) Name of the port to connect to. (Example: 'COM3' or '/dev/ttyUSB1')
-			 端口名称
-		baudrate : int
-			 (Default value = `0`) Baud rate of the connection.
-			 波特率
-		stopbits : int
-			 (Default value = `1`) Stopbits of the connection.
-			 停止位
-		exclusive : bool
-			 (Default value = `True`) Whether to (try) forcing exclusivity of serial port for this instance. Is only a true toggle on Linux and OSx; Windows always exclusively blocks serial ports. Setting this variable to `False` on Windows will throw an error.
-		debug : bool
-			 (Default value = `False`) Whether to print DEBUG-level information from the runtime of this class. Show more detailed information on screen output.
-			调试开关
-		Returns
-		-------
-		class : DeviceSerial 串口设备
+    def __init__(
+        self,
+        portname: Optional[str] = None,
+        baudrate: int = DEFAULT_BAUDRATE,
+        stopbits: int = DEFAULT_STOPBITS,
+        timeout: float = DEFAULT_TIMEOUT,
+        exclusive: bool = False,
+        debug: bool = False,
+    ) -> None:
+        """Configure a serial port. The port is not opened until :meth:`open`.
 
-		"""
-		self.portname = str(portname)
-		# print(f"DeviceSerial portname:  {self.portname}")
-		self.baudrate = int(baudrate)
-		self.stopbits = int(stopbits)
-		self.timeout = int(timeout)
-		self.exclusive = exclusive
-		self._debug = debug
+        Parameters
+        ----------
+        portname:
+            Port to connect to, e.g. ``"COM3"`` on Windows or
+            ``"/dev/ttyUSB0"`` on Linux.
+        baudrate:
+            Connection baud rate. The Mirobot controller uses 115200.
+        stopbits:
+            Number of stop bits.
+        timeout:
+            Read timeout in seconds, passed to :class:`serial.Serial`.
 
-		# 日志模块初始化
-		self.logger = logging.getLogger(__name__)
-		self.logger.setLevel(logging.DEBUG)
-		self.stream_handler = ExitOnExceptionStreamHandler()
-		# 设置日志等级
-		self.stream_handler.setLevel(logging.DEBUG if self._debug else logging.INFO)
-		# 日志格式
-		formatter = logging.Formatter(f"[{self.portname}] [%(levelname)s] %(message)s")
-		self.stream_handler.setFormatter(formatter)
-		self.logger.addHandler(self.stream_handler)
+            .. note::
+                Up to release 0.1.14 this value was coerced with ``int()``, so
+                the default of ``0.2`` collapsed to ``0`` and every read became
+                non-blocking, which made :meth:`readline` busy-wait. It is now
+                kept as a float.
+        exclusive:
+            Requested exclusive access to the port. Recorded but not enforced:
+            Windows always locks serial ports, and enabling POSIX exclusive mode
+            here would stop a second :class:`DeviceSerial` from reopening a port
+            the same process already holds. Kept for API compatibility.
+        debug:
+            Whether to log at ``DEBUG`` level instead of ``INFO``.
+        """
+        self.portname = str(portname)
+        self.baudrate = int(baudrate)
+        self.stopbits = int(stopbits)
+        self.timeout = float(timeout)
+        self.exclusive = exclusive
+        self._debug = debug
 
-		if os_is_posix:
-			# 设置独占访问模式（仅POSIX）。 如果端口已经以独占访问模式打开，则不能以独占访问模式打开端口。
-			# self.serialport = serial.Serial(exclusive=exclusive)
-			self.serialport = serial.Serial()
-		else:
-			self.serialport = serial.Serial()
-		self._is_open = False
+        self.logger = logging.getLogger(__name__)
+        # Only open the logger up to DEBUG when asked. Up to 0.1.14 this was
+        # always DEBUG, so a host application's own handlers saw every message
+        # the SDK logged even with debug off.
+        self.logger.setLevel(logging.DEBUG if self._debug else logging.INFO)
+        self.stream_handler = ExitOnExceptionStreamHandler()
+        self.stream_handler.setLevel(logging.DEBUG if self._debug else logging.INFO)
+        self.stream_handler.setFormatter(
+            logging.Formatter(f"[{self.portname}] [%(levelname)s] %(message)s")
+        )
+        self.logger.addHandler(self.stream_handler)
 
-	def __del__(self):
-		""" Close the serial port when the class is deleted 
-		类被删除的时候，关闭串口
-		"""
-		self.close()
+        self.serialport = serial.Serial()
+        self._is_open = False
 
-	@property
-	def debug(self):
-		""" Return the `debug` property of `DeviceSerial` """
-		return self._debug
+    def __del__(self) -> None:
+        """Close the port when the object is garbage-collected."""
+        try:
+            self.close()
+        except Exception:  # pragma: no cover - interpreter shutdown is untestable
+            # __del__ must never propagate; during shutdown the modules it needs
+            # may already be gone.
+            pass
 
-	@debug.setter
-	def debug(self, value):
-		"""
-		Set the new `debug` property of `DeviceSerial`. Use as in `DeviceSerial.setDebug(value)`.
-		配置调试开关
-		
-		Parameters
-		----------
-		value : bool
-			The new value for `DeviceSerial.debug`. User this setter method as it will also update the logging method. As opposed to setting `DeviceSerial.debug` directly which will not update the logger.
-		"""
-		self._debug = bool(value)
-		self.stream_handler.setLevel(logging.DEBUG if self._debug else logging.INFO)
+    @property
+    def debug(self) -> bool:
+        """Whether ``DEBUG``-level messages are logged."""
+        return self._debug
 
-	@property
-	def is_open(self):
-		""" 
-		Check if the serial port is open
-		检查串口是否开启
-		"""
-		self._is_open = self.serialport.is_open
-		return self._is_open
+    @debug.setter
+    def debug(self, value: bool) -> None:
+        """Set the debug flag and update the log handler's level accordingly."""
+        self._debug = bool(value)
+        self.logger.setLevel(logging.DEBUG if self._debug else logging.INFO)
+        self.stream_handler.setLevel(logging.DEBUG if self._debug else logging.INFO)
 
-	def readline(self, timeout=0.1):
-		"""
-		Listen to the serial port and return a message.
-		监听串口，读取一行信息
-		
-		Parameters
-		----------
-		timeout : float
-			等待超时的判断阈值，单位:s
-		Returns
-		-------
-		msg : str
-			A single line that is read from the serial port.
-			从串口里面读取的一行数据.
-			TODO 这里是存在一些不确定性的，因为可能读取的时候，还没有接收到换行符
-		"""
-		t_start = time.time()
-		msg_recv = b''
-		while self._is_open:
-			# 超时判断
-			t_cur = time.time()
-			if (t_cur - t_start) >= timeout:
-				# 添加非UTF-8编码数据的容错
-				return msg_recv.decode("utf-8", "ignore").strip()
-			try:
-				msg_seg = self.serialport.readline()
-				if len(msg_seg) > 0:
-					msg_recv += msg_seg
-			except Exception as e:
-				self.logger.exception(SerialDeviceReadError(e))
-				
-	def open(self):
-		""" Open the serial port. 
-		打开串口
-		"""
-		if not self._is_open:
-			# serialport = 'portname', baudrate, bytesize = 8, parity = 'N', stopbits = 1, timeout = None, xonxoff = 0, rtscts = 0)
-			# 配置串口的参数：
-			# - 端口号 portname
-			# - 波特率 baudrate
-			# - 停止位 stopbits
-			# - 超时等待 timeout
-			self.serialport.port = self.portname
-			self.serialport.baudrate = self.baudrate
-			self.serialport.stopbits = self.stopbits
-			self.serialport.timeout = self.timeout
-			
-			try:
-				self.logger.debug(f"欢迎使用 Wlkata Mirobot Python SDK")
-				self.logger.debug(f"- 尝试打开端口号 {self.portname}")
-				self.serialport.open()
-				self._is_open = True
-				self.logger.debug(f"- 端口号成功打开 {self.portname}")
-				self.logger.debug("等待1s")
-				time.sleep(1)
-	
-				return True
-			except Exception as e:
-				self.logger.exception(SerialDeviceOpenError(e))
-				return False
-	def close(self):
-		""" 
-		Close the serial port.
-		关闭串口
-		"""
-		if self._is_open:
-			try:
-				self.logger.debug(f"Attempting to close serial port {self.portname}")
+    @property
+    def is_open(self) -> bool:
+        """Whether the serial port is currently open."""
+        self._is_open = self.serialport.is_open
+        return self._is_open
 
-				self._is_open = False
-				self.serialport.close()
+    def _set_read_timeout(self, value: float) -> None:
+        """Set the port's read timeout, skipping the reconfigure if unchanged."""
+        if self.serialport.timeout != value:
+            self.serialport.timeout = value
 
-				self.logger.debug(f"Succeeded in closing serial port {self.portname}")
+    def readline(self, timeout: float = 0.1) -> str:
+        """Read from the port for up to ``timeout`` seconds and return the text.
 
-			except Exception as e:
-				self.logger.exception(SerialDeviceCloseError(e))
+        Everything that arrives within the window is concatenated, decoded as
+        UTF-8 (undecodable bytes are dropped) and stripped. The controller can
+        answer with more than one line, so this deliberately keeps reading until
+        the budget runs out instead of stopping at the first newline.
 
-	def send(self, message, terminator=os.linesep):
-		"""
-		Send a message to the serial port.
-		向串口发送数据
+        Each underlying read is capped at the remaining budget, so this never
+        blocks meaningfully longer than ``timeout``.
 
-		Parameters
-		----------
-		message : str
-			The string to send to serial port.
-			要通过串口发送出去的字符串
-		terminator : str
-			系统的换行符。 linux操作系统的换行符是`'\\r\\n'`， Windows操作系统的换行符是`\\n`
-			(Default value = `os.linesep`) The line separator to use when signaling a new line. Usually `'\\r\\n'` for windows and `'\\n'` for modern operating systems.
+        Parameters
+        ----------
+        timeout:
+            How long to keep reading, in seconds.
 
-		Returns
-		-------
-		result : bool
-			Whether the sending of `message` succeeded.
-			`result`代表指令是否发送成功
+        Returns
+        -------
+        str
+            Whatever was received, or ``""`` if the port is closed or nothing
+            arrived.
+        """
+        t_start = time.monotonic()
+        chunks: List[bytes] = []
 
-		"""
-		if self._is_open:
-			try:
-				# 自动添加换行符
-				if not message.endswith(terminator):
-					message += terminator
-				# 串口发送数据，编码为utf-8
-				self.serialport.write(message.encode('utf-8'))
-			except Exception as e:
-				# 日志写入串口设备写入异常
-				self.logger.exception(SerialDeviceWriteError(e))
+        while self.is_open:
+            remaining = timeout - (time.monotonic() - t_start)
+            if remaining <= 0:
+                break
+            self._set_read_timeout(min(self.timeout, remaining))
+            try:
+                chunk = self.serialport.readline()
+            except Exception as exc:
+                self.logger.exception(SerialDeviceReadError(exc))
+                break
+            if chunk:
+                chunks.append(chunk)
 
-			else:
-				return True
-		else:
-			return False
+        return b"".join(chunks).decode("utf-8", "ignore").strip()
+
+    def open(self) -> bool:
+        """Open the serial port.
+
+        Returns
+        -------
+        bool
+            ``True`` if the port is open when this returns (including when it
+            was already open), ``False`` if opening failed.
+        """
+        if self.is_open:
+            return True
+
+        self.serialport.port = self.portname
+        self.serialport.baudrate = self.baudrate
+        self.serialport.stopbits = self.stopbits
+        self.serialport.timeout = self.timeout
+
+        try:
+            self.logger.debug("Welcome to the WLKATA Mirobot Python SDK")
+            self.logger.debug(f"- opening port {self.portname}")
+            self.serialport.open()
+            self._is_open = True
+            self.logger.debug(f"- port {self.portname} opened successfully")
+            # The controller reboots when the port opens; give its bootloader
+            # time to finish before anything is written to it.
+            self.logger.debug("- waiting 1s for the controller to boot")
+            time.sleep(1)
+            return True
+        except Exception as exc:
+            self.logger.exception(SerialDeviceOpenError(exc))
+            return False
+
+    def close(self) -> None:
+        """Close the serial port. Does nothing if it is already closed."""
+        if not self.is_open:
+            return
+        try:
+            self.logger.debug(f"Attempting to close serial port {self.portname}")
+            self._is_open = False
+            self.serialport.close()
+            self.logger.debug(f"Succeeded in closing serial port {self.portname}")
+        except Exception as exc:
+            self.logger.exception(SerialDeviceCloseError(exc))
+
+    def send(self, message: str, terminator: str = os.linesep) -> bool:
+        """Write a message to the serial port.
+
+        Parameters
+        ----------
+        message:
+            Text to send. ``terminator`` is appended if it is not there already.
+        terminator:
+            Line separator to append. Defaults to :data:`os.linesep`, i.e.
+            ``"\\r\\n"`` on Windows and ``"\\n"`` elsewhere.
+
+        Returns
+        -------
+        bool
+            ``True`` if the message was written, ``False`` if the port is closed.
+        """
+        if not self.is_open:
+            return False
+        try:
+            if not message.endswith(terminator):
+                message += terminator
+            self.serialport.write(message.encode("utf-8"))
+        except Exception as exc:
+            self.logger.exception(SerialDeviceWriteError(exc))
+        else:
+            return True
+        return False
 
 
 class WlkataMirobotSerial:
-	""" A class for bridging the interface between `mirobot.wlkata_mirobot_gcode_protocol.WlkataMirobotGcodeProtocol` and `mirobot.serial_device.DeviceSerial`"""
-	def __init__(self, mirobot, portname=None, baudrate=None, stopbits=None, exclusive=True, debug=False, logger=None, autofindport=True):
-		'''Mirobot串口通信接口'''
-		# self.logger.info(f"WlkataMirobotSerial 端口号: {portname}")
-		self.mirobot = mirobot
-		if logger is not None:
-			self.logger = logger
+    """Speaks the Mirobot's serial protocol on top of a :class:`DeviceSerial`.
 
-		self._debug = debug
-		serial_device_kwargs = {'debug': debug, 'exclusive': exclusive}
-		
-		# check if baudrate was passed in args or kwargs, if not use the default value instead
-		if baudrate is None:
-			# 设置默认的波特率
-			serial_device_kwargs['baudrate'] = 115200
-		# check if stopbits was passed in args or kwargs, if not use the default value instead
-		if stopbits is None:
-			# 设置默认的停止位配置
-			serial_device_kwargs['stopbits'] = 1
+    Bridges :class:`~wlkata_mirobot.WlkataMirobot` and the raw port: finds the
+    robot's port, sends commands, and blocks until the controller acknowledges
+    them.
+    """
 
-		# if portname was not passed in and autofindport is set to true, autosearch for a serial port
-		# 如果没有指定端口号，自行进行搜索
-		if portname is not None:
-			# 设置端口号
-			self.default_portname = portname
-			serial_device_kwargs['portname'] = portname
-		elif autofindport and portname is None:
-			self.default_portname = self._find_portname()
-			""" The default portname to use when making connections. To override this on a individual basis, provide portname to each invokation of `WlkataMirobotGcodeProtocol.connect`. """
-			serial_device_kwargs['portname'] = self.default_portname
-			self.logger.info(f"Using Serial Port \"{self.default_portname}\"")
-		
-		# 创建串口设备
-		# print("创建串口对象 DeviceSerial")
-		self.serial_device = DeviceSerial(**serial_device_kwargs)
-		# 打开串口
-		self.serial_device.open()
-		# 重置机械臂
-		# 强制重启
-		self.serial_device.serialport.write("%\n".encode("utf-8"))
-	
-	@property
-	def debug(self):
-		""" Return the `debug` property of `WlkataMirobotSerial` """
-		return self._debug
+    def __init__(
+        self,
+        mirobot,
+        portname: Optional[str] = None,
+        baudrate: Optional[int] = None,
+        stopbits: Optional[int] = None,
+        exclusive: bool = True,
+        debug: bool = False,
+        logger: Optional[logging.Logger] = None,
+        autofindport: bool = True,
+    ) -> None:
+        """Open a connection to the Mirobot controller.
 
-	@debug.setter
-	def debug(self, value):
-		'''设置调试开关'''
-		self._debug = bool(value)
-		self.serial_device.setDebug(value)
+        Parameters
+        ----------
+        mirobot:
+            The :class:`~wlkata_mirobot.WlkataMirobot` this transport serves.
+            Used by :meth:`wait_until_idle` to poll the arm's state.
+        portname:
+            Serial port to use. When ``None`` and ``autofindport`` is ``True``,
+            every port on the machine is probed for a Mirobot.
+        baudrate, stopbits:
+            Overrides for the port settings; ``None`` uses the Mirobot defaults.
+        exclusive:
+            Forwarded to :class:`DeviceSerial`. See its docstring.
+        debug:
+            Whether to log at ``DEBUG`` level.
+        logger:
+            Logger to use. A module-level logger is used when omitted.
+        autofindport:
+            Whether to probe the serial ports when ``portname`` is ``None``.
+        """
+        self.mirobot = mirobot
+        # Up to 0.1.14 this attribute only existed when a logger was passed in,
+        # so constructing this class directly raised AttributeError.
+        self.logger = logger if logger is not None else logging.getLogger(__name__)
+        self._debug = debug
+        #: Port used by :meth:`connect` when none is given. ``None`` if unknown.
+        self.default_portname: Optional[str] = None
 
-	def send(self, msg, disable_debug=False, terminator=os.linesep, wait_ok=False, wait_idle=False):
-		'''给Mirobot发送指令'''
-		# 发送消息前需要先清除缓冲区
-		cache_msg = self.empty_cache()
-		if self._debug and not disable_debug:
-			# 将缓冲数据打印出来
-			if len(cache_msg) != 0:
-				self.logger.debug(f"[RECV CACHE] {cache_msg}")
+        serial_device_kwargs = {
+            "debug": debug,
+            "exclusive": exclusive,
+            "baudrate": DEFAULT_BAUDRATE if baudrate is None else baudrate,
+            "stopbits": DEFAULT_STOPBITS if stopbits is None else stopbits,
+        }
 
-		output = self.serial_device.send(msg, terminator=terminator)
-		
-		if self._debug and not disable_debug:
-			self.logger.debug(f"[SENT] {msg}")
+        if portname is not None:
+            self.default_portname = portname
+        elif autofindport:
+            self.default_portname = self._find_portname()
+            self.logger.info(f'Using serial port "{self.default_portname}"')
+        serial_device_kwargs["portname"] = self.default_portname
 
-		if wait_ok is None:
-			wait_ok = False
-		
-		if wait_idle is None:
-			wait_idle = False
-			
-		if wait_ok:
-			output = self.wait_for_ok(disable_debug=disable_debug)
-		
-		if wait_idle:
-			self.wait_until_idle()
-		
-		return output
-	
-	@property
-	def is_connected(self):
-		'''串口是否连接上'''
-		return self.serial_device.is_open
-	
-	def _is_mirobot_device(self, portname):
-		'''是否为mirobot设备'''
-		self.logger.info(f"尝试打开串口 {portname}")
-		# 尝试打开设备
-		try:
-			device=serial.Serial(portname, 115200, timeout=0.1)
-		except Exception as e:
-			self.logger.error(e)
-			return False
-		
-		if not device.isOpen():
-			self.logger.error("Serial is not open")
-			return False
-		# device.write("?\n".encode("utf-8"))
-		# 设备重置, 兼容分控板
-		device.write("%\n".encode("utf-8"))
-		time.sleep(1)
-		# 读入所有字符，查看 'WLKATA'是否在接收的字符串里面
-		# 添加非UTF-8编码数据的容错
-		recv_str = device.readall().decode('utf-8', "ignore")
-		self.logger.info(f"[RECV] {recv_str}")
-		is_mirobot = 'WLKATA' in recv_str or 'Qinnew' in recv_str
-		# 关闭设备
-		device.close()
-		return is_mirobot
-	
-	def _find_portname(self):
-		'''自动检索可能是Mirobot的端口号'''
-		port_objects = lp.comports()
+        self.serial_device = DeviceSerial(**serial_device_kwargs)
+        self.serial_device.open()
+        # Soft-reset the controller so the session starts from a known state.
+        # Written straight to the port because the reset command must be
+        # terminated with a bare "\n" regardless of the platform's line ending.
+        self.serial_device.serialport.write(b"%\n")
 
-		if not port_objects:
-			self.logger.exception(MirobotAmbiguousPort("No ports found! Make sure your Mirobot is connected and recognized by your operating system."))
-		else:
-			for p in port_objects:
-				# 尝试建立连接,发送指令， 看看能不能得到回传
-				if self._is_mirobot_device(p.device):
-					return p.device
-			self.logger.exception(MirobotAmbiguousPort("No open ports found! Make sure your Mirobot is connected and is not being used by another process."))
+    @property
+    def debug(self) -> bool:
+        """Whether ``DEBUG``-level messages are logged."""
+        return self._debug
 
-	def wait_for_ok(self, reset_expected=False, disable_debug=False):
-		'''等待ok到来'''
-		output = ['']
-		# 代表ok的后缀
-		ok_eols = ['ok']
-		# Reset重置的字符
-		reset_strings = ['Using reset pos!']
+    @debug.setter
+    def debug(self, value: bool) -> None:
+        """Set the debug flag on this object and on the underlying port."""
+        self._debug = bool(value)
+        # Up to 0.1.14 this called a non-existent `setDebug` method and raised
+        # AttributeError.
+        self.serial_device.debug = self._debug
 
-		# eol: end of line 一行的末尾
-		def matches_eol_strings(terms, s):
-			# print("matches_eol_strings: s={}".format(s))
-			for eol in terms:
-				# 修改了这里的ok的判断条件
-				# 因为homing成功之后，返回的不是ok而是homeing moving...ok
-				# 针对这种情况做了优化, 防止卡死
-				if s.endswith(eol) or eol in s:
-					# self.logger.debug(f'String {s} terms:{terms}, match')
-					return True
-			return False
+    @property
+    def is_connected(self) -> bool:
+        """Whether the serial port is open."""
+        return self.serial_device.is_open
 
-		if reset_expected:
-			eols = ok_eols + reset_strings
-		else:
-			eols = ok_eols
+    def send(
+        self,
+        msg: str,
+        disable_debug: bool = False,
+        terminator: str = os.linesep,
+        wait_ok: bool = False,
+        wait_idle: bool = False,
+    ):
+        """Send one command to the controller.
 
-		if os_is_nt and not reset_expected:
-			# Window下的期待的ok返回次数
-			# eol_threshold = 2 # 感觉是作者写错了
-			eol_threshold = 1
-		else:
-			# Linux下的期待的ok返回次数
-			eol_threshold = 1
+        Parameters
+        ----------
+        msg:
+            The G-code or configuration command to send.
+        disable_debug:
+            Suppress the per-message debug logging for this call. Used by the
+            status poller, which would otherwise flood the log.
+        terminator:
+            Line separator appended to ``msg``.
+        wait_ok:
+            Block until the controller answers ``ok``.
+        wait_idle:
+            Block until the arm reports the ``Idle`` state.
 
-		eol_counter = 0
-		while eol_counter < eol_threshold:
-			# 读取消息
-			# 这里其实存在问题就是这里的listen_to_device是死循环
-			msg = self.serial_device.readline(timeout=0.1)
-			# 调试, 打印接收的消息
-			if self._debug and not disable_debug:
-				if len(msg) != 0:
-					self.logger.debug(f"[RECV] {msg}")
-			# 异常情况判断
-			if 'error' in msg:
-				self.logger.error(MirobotError(msg.replace('error: ', '')))
-			# 异常情况判断
-			if 'ALARM' in msg:
-				self.logger.error(MirobotAlarm(msg.split('ALARM: ', 1)[1]))
+        Returns
+        -------
+        bool or list of str
+            The lines received when ``wait_ok`` is set, otherwise ``True`` or
+            ``False`` for whether the write succeeded.
+        """
+        cache_msg = self.empty_cache()
+        if self._debug and not disable_debug and cache_msg:
+            self.logger.debug(f"[RECV CACHE] {cache_msg}")
 
-			output.append(msg)
+        output = self.serial_device.send(msg, terminator=terminator)
 
-			if not reset_expected and matches_eol_strings(reset_strings, msg):
-				self.logger.error(MirobotReset('Mirobot was unexpectedly reset!'))
+        if self._debug and not disable_debug:
+            self.logger.debug(f"[SENT] {msg}")
 
-			if matches_eol_strings(eols, output[-1]):
-				eol_counter += 1
+        if wait_ok:
+            output = self.wait_for_ok(disable_debug=disable_debug)
 
-		return output[1:]  # don't include the dummy empty string at first index
+        if wait_idle:
+            self.wait_until_idle()
 
-	def wait_until_idle(self, refresh_rate=0.1):
-		'''等待直到系统状态为Idle空闲状态'''
-		# 更新一下当前Mirobot的状态
-		self.mirobot.get_status(disable_debug=True)
-		while self.mirobot.status is None or self.mirobot.status.state != 'Idle':
-			time.sleep(refresh_rate)
-			# 不断的发送状态查询, 更新状态
-			self.mirobot.get_status(disable_debug=True)
-	def empty_cache(self):
-		'''清空接收缓冲区'''
-		cache_msg = ""
-		while(self.serial_device.serialport.in_waiting):
-			# 添加非UTF-8编码数据的容错
-			cache_msg += self.serial_device.serialport.read().decode('utf-8', 'ignore')
-		return cache_msg
+        return output
 
-	def connect(self, portname=None):
-		'''建立串口连接'''
-		if portname is None:
-			if self.default_portname is not None:
-				portname = self.default_portname
-			else:
-				self.logger.exception(ValueError('Portname must be provided! Example: `portname="COM3"`'))
+    def _is_mirobot_device(self, portname: str) -> bool:
+        """Probe one serial port and report whether a Mirobot answered.
 
-		self.serial_device.portname = portname
-		self.serial_device.open()
-		# return self.wait_for_ok(reset_expected=True)
-		return True
-	
-	def disconnect(self):
-		'''断开与Mirobot的连接，断开串口'''
-		if getattr(self, 'serial_device', None) is not None:
-			self.serial_device.close()
+        Opens the port, sends a reset, and looks for the controller's banner in
+        whatever comes back.
+        """
+        self.logger.info(f"Probing serial port {portname}")
+        try:
+            device = serial.Serial(portname, DEFAULT_BAUDRATE, timeout=0.1)
+        except Exception as exc:
+            self.logger.info(f"Could not open {portname}: {exc}")
+            return False
+
+        try:
+            if not device.is_open:
+                self.logger.info(f"Port {portname} did not open")
+                return False
+            # Reset the device; also wakes up the multi-function controller.
+            device.write(b"%\n")
+            time.sleep(1)
+            recv_str = device.read_all().decode("utf-8", "ignore")
+            self.logger.info(f"[RECV] {recv_str}")
+            return any(marker in recv_str for marker in MIROBOT_BANNER_MARKERS)
+        finally:
+            device.close()
+
+    def _find_portname(self) -> Optional[str]:
+        """Return the first serial port that answers like a Mirobot.
+
+        Returns ``None`` when no port matches. Note that the "not found" cases
+        are logged at ``ERROR`` level, which the SDK's default handler turns
+        into ``SystemExit``.
+        """
+        port_objects = lp.comports()
+
+        if not port_objects:
+            self.logger.error(
+                MirobotAmbiguousPort(
+                    "No ports found! Make sure your Mirobot is connected and "
+                    "recognized by your operating system."
+                )
+            )
+            return None
+
+        for port in port_objects:
+            if self._is_mirobot_device(port.device):
+                return port.device
+
+        self.logger.error(
+            MirobotAmbiguousPort(
+                "No open ports found! Make sure your Mirobot is connected and "
+                "is not being used by another process."
+            )
+        )
+        return None
+
+    def wait_for_ok(
+        self, reset_expected: bool = False, disable_debug: bool = False
+    ) -> List[str]:
+        """Read from the port until the controller acknowledges the command.
+
+        Parameters
+        ----------
+        reset_expected:
+            Whether a reset banner is an expected part of this exchange. When
+            ``False``, seeing one means the controller reset unexpectedly and a
+            :class:`~wlkata_mirobot.wlkata_mirobot_exceptions.MirobotReset` is
+            reported.
+        disable_debug:
+            Suppress the per-line debug logging for this call.
+
+        Returns
+        -------
+        list of str
+            Every line received while waiting, in order.
+        """
+        ok_eols = ["ok"]
+        reset_strings = ["Using reset pos!"]
+        eols = ok_eols + reset_strings if reset_expected else ok_eols
+
+        def matches_eol_strings(terms, line: str) -> bool:
+            # A plain `endswith` is not enough: after a homing move the
+            # controller answers "homing moving...ok" rather than a bare "ok",
+            # so a substring match is needed to avoid hanging forever.
+            return any(line.endswith(term) or term in line for term in terms)
+
+        output: List[str] = []
+        while True:
+            msg = self.serial_device.readline(timeout=0.1)
+
+            if self._debug and not disable_debug and msg:
+                self.logger.debug(f"[RECV] {msg}")
+
+            if "error" in msg:
+                self.logger.error(MirobotError(msg.replace("error: ", "")))
+            if "ALARM" in msg:
+                self.logger.error(MirobotAlarm(msg.split("ALARM: ", 1)[-1]))
+
+            output.append(msg)
+
+            if not reset_expected and matches_eol_strings(reset_strings, msg):
+                self.logger.error(MirobotReset("Mirobot was unexpectedly reset!"))
+
+            if matches_eol_strings(eols, msg):
+                return output
+
+    def wait_until_idle(
+        self, refresh_rate: float = 0.1, timeout: Optional[float] = None
+    ) -> bool:
+        """Block until the controller reports the ``Idle`` state.
+
+        Parameters
+        ----------
+        refresh_rate:
+            Seconds to wait between status queries.
+        timeout:
+            Give up after this many seconds. ``None`` (the default) waits
+            forever, which is the historical behaviour.
+
+        Returns
+        -------
+        bool
+            ``True`` if the arm reached ``Idle``, ``False`` if ``timeout``
+            elapsed first.
+        """
+        t_start = time.monotonic()
+        self.mirobot.get_status(disable_debug=True)
+        while self.mirobot.status is None or self.mirobot.status.state != "Idle":
+            if timeout is not None and (time.monotonic() - t_start) >= timeout:
+                self.logger.warning(
+                    f"Arm did not reach the Idle state within {timeout}s"
+                )
+                return False
+            time.sleep(refresh_rate)
+            self.mirobot.get_status(disable_debug=True)
+        return True
+
+    def empty_cache(self) -> str:
+        """Drain and return everything sitting in the receive buffer.
+
+        Called before sending a command so a stale reply is never mistaken for
+        the answer to the new one.
+        """
+        chunks: List[bytes] = []
+        port = self.serial_device.serialport
+        while port.in_waiting:
+            chunks.append(port.read(port.in_waiting))
+        return b"".join(chunks).decode("utf-8", "ignore")
+
+    def connect(self, portname: Optional[str] = None) -> bool:
+        """Open the serial connection.
+
+        Parameters
+        ----------
+        portname:
+            Port to open. Defaults to the one found or supplied at construction.
+
+        Returns
+        -------
+        bool
+            ``True`` when the port is open.
+        """
+        if portname is None:
+            portname = self.default_portname
+        if portname is None:
+            self.logger.error(
+                ValueError('Portname must be provided! Example: `portname="COM3"`')
+            )
+            return False
+
+        self.serial_device.portname = portname
+        return self.serial_device.open()
+
+    def disconnect(self) -> None:
+        """Close the serial connection, if there is one."""
+        if getattr(self, "serial_device", None) is not None:
+            self.serial_device.close()

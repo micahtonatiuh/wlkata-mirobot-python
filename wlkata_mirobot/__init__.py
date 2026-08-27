@@ -1,12 +1,32 @@
+"""Python SDK for the WLKATA Mirobot robotic arm.
+
+Quick start::
+
+    from wlkata_mirobot import WlkataMirobot
+
+    with WlkataMirobot() as arm:      # auto-detects the serial port
+        arm.home()
+        arm.set_joint_angle({1: 90.0})
+
+See :class:`~wlkata_mirobot.wlkata_mirobot.WlkataMirobot` for the full API.
+"""
+
 from .wlkata_mirobot import WlkataMirobot, WlkataMirobotTool
-from .wlkata_mirobot_status import MirobotStatus, MirobotAngles, MirobotCartesians
+from .wlkata_mirobot_status import MirobotAngles, MirobotCartesians, MirobotStatus
 
-# don't document our resources directory duh
-# 设置不包含在文档生成目录下的路径
-__pdoc__ = {}
-__pdoc__['resources'] = False
-__pdoc__['resources.__init__'] = False
+__version__ = "0.2.0"
 
-# if someone imports by '*' then import everything in the following modules
-# import 所有， 导入的模块列表
-__all__ = ['wlkata_mirobot', 'wlkata_mirobot_status']
+# Keep the resources directory out of the generated documentation.
+__pdoc__ = {
+    "resources": False,
+    "resources.__init__": False,
+}
+
+__all__ = [
+    "MirobotAngles",
+    "MirobotCartesians",
+    "MirobotStatus",
+    "WlkataMirobot",
+    "WlkataMirobotTool",
+    "__version__",
+]

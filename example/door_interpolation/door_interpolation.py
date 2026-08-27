@@ -1,24 +1,26 @@
-'''
-机械臂工具位姿控制
-插补算法: 门式插补(door interpolation.)
-'''
-from wlkata_mirobot import WlkataMirobot
+"""Tool pose control using door-style interpolation.
+
+A door move lifts the tool, travels, then lowers it again -- the usual choice
+for pick-and-place, where the tool has to clear whatever sits between the two
+points.
+"""
+
 import time
-# 创建机械臂
+
+from wlkata_mirobot import WlkataMirobot
+
 arm = WlkataMirobot()
-# Homing
 arm.home()
-# 设置门式轨迹规划抬升高度
+
+# How high the tool is lifted before travelling, in mm.
 arm.set_door_lift_distance(50)
 
-print("运动到目标点 A")
-arm.set_tool_pose(200,  40, 150)
-print(f"当前末端在机械臂坐标系下的位姿 {arm.pose}")
+print("Moving to point A")
+arm.set_tool_pose(200, 40, 150)
+print(f"Current tool pose in the arm's frame: {arm.pose}")
 time.sleep(2)
 
-
-print("运动到目标点 B(门型插补)")
+print("Moving to point B with a door-style path")
 arm.door_interpolation(200, -40, 150)
-print(f"当前末端在机械臂坐标系下的位姿 {arm.pose}")
+print(f"Current tool pose in the arm's frame: {arm.pose}")
 time.sleep(2)
-

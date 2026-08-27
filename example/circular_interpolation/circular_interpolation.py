@@ -1,25 +1,26 @@
-'''
-机械臂工具位姿控制
-插补算法: 圆弧插补(circular interpolation.)
-'''
-from wlkata_mirobot import WlkataMirobot
+"""Tool pose control using circular interpolation.
+
+The arc is described relative to the current position: an end point and a
+radius. The radius must be at least half the distance to the end point,
+otherwise no arc connects the two.
+"""
+
 import time
-# 创建机械臂
+
+from wlkata_mirobot import WlkataMirobot
+
 arm = WlkataMirobot()
-# Homing
 arm.home()
 
-print("运动到目标点 A")
-arm.set_tool_pose(200,  40, 150)
-print(f"当前末端在机械臂坐标系下的位姿 {arm.pose}")
+print("Moving to point A")
+arm.set_tool_pose(200, 40, 150)
+print(f"Current tool pose in the arm's frame: {arm.pose}")
 time.sleep(2)
 
-
-print("运动到目标点 B(圆弧插补)")
-ex, ey = (0, -80) 	# 末端目标坐标, 单位mm(相对于当前点)
-radius = 100		# 半径, 单位mm
-is_cw = False		# 运动方向 True: 顺时针, False: 逆时针
+print("Moving to point B along an arc")
+ex, ey = (0, -80)   # end point relative to the current position, in mm
+radius = 100        # arc radius, in mm
+is_cw = False       # True: clockwise, False: counter-clockwise
 arm.circular_interpolation(ex, ey, radius, is_cw=is_cw)
-print(f"当前末端在机械臂坐标系下的位姿 {arm.pose}")
+print(f"Current tool pose in the arm's frame: {arm.pose}")
 time.sleep(2)
-

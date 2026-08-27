@@ -1,23 +1,25 @@
-'''
-机械臂工具位姿控制
-插补算法: 点到点快速移动(p2p point-to-point)
-'''
-from wlkata_mirobot import WlkataMirobot
+"""Tool pose control using point-to-point interpolation.
+
+Each joint takes its own shortest path, which is the fastest way to get there
+but means the tool does not travel in a straight line. Keep the space between
+the two points clear.
+"""
+
 import time
-# 创建机械臂
+
+from wlkata_mirobot import WlkataMirobot
+
 arm = WlkataMirobot()
-# Homing
 arm.home()
 
-print("运动到目标点 A")
-arm.p2p_interpolation(100,  100, 150)
-print(f"当前末端在机械臂坐标系下的位姿 {arm.pose}")
+print("Moving to point A")
+arm.p2p_interpolation(100, 100, 150)
+print(f"Current tool pose in the arm's frame: {arm.pose}")
 time.sleep(2)
 
-
-print("运动到目标点 B")
-x, y, z = 100,  -100, 150
+print("Moving to point B, with an explicit tool orientation")
+x, y, z = 100, -100, 150
 roll, pitch, yaw = 30.0, 0, 45.0
 arm.p2p_interpolation(x, y, z, roll, pitch, yaw)
-print(f"当前末端在机械臂坐标系下的位姿 {arm.pose}")
+print(f"Current tool pose in the arm's frame: {arm.pose}")
 time.sleep(2)

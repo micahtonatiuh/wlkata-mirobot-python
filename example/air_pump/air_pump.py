@@ -1,28 +1,28 @@
-'''
-气泵控制
-'''
-from wlkata_mirobot import WlkataMirobot
+"""Air pump control.
+
+Cycles the vacuum pump through suction and blowing. Mount the suction cup
+before running this.
+"""
+
 import time
+
+from wlkata_mirobot import WlkataMirobot
 
 arm = WlkataMirobot()
 arm.home()
 
-# 气泵开启-吸气
+# Suck: picks a part up.
 arm.pump_suction()
-# 等待5s
 time.sleep(5)
 
-# 气泵关闭
+# Off: also pulses the valve so the part is released rather than held by
+# residual vacuum.
 arm.pump_off()
-# 等待5s
 time.sleep(2)
 
-# 气泵开启-吹气
+# Blow: pushes a part away.
 arm.pump_blowing()
-# 等待5s
 time.sleep(5)
 
-# 气泵关闭
 arm.pump_off()
-# 等待5s
 time.sleep(2)
